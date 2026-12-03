@@ -15,21 +15,59 @@ SLDB_MAX_THREADS <- 8L
 sldb_set_threads(max_threads = SLDB_MAX_THREADS)
 sldb_load_engine()
 
-prepare_401k <- function() {
-  d <- DoubleML::fetch_401k(return_type = "data.table", instrument = TRUE)
-  features <- c("age", "inc", "educ", "fsize", "marr", "twoearn",
-                "db", "pira", "hown")
-  X <- scale(as.matrix(d[, features, with = FALSE]))
-  list(Y = as.numeric(d$net_tfa),
-       A = as.numeric(d$p401),
-       Z = as.integer(d$e401),
-       X = X,
-       n = nrow(d),
-       d = ncol(X))
+library(dplyr)
+
+prepare_stroke <- function(exposure = "subhtn") {
+  if (!requireNamespace("ForCausality", quietly = TRUE)) {
+    stop("未检测到 ForCausality 包，请先加载: library(ForCausality)")
+  }
+  data("Stroke_df", package = "ForCausality", envir = environment())
+  
+  # 1. 完整案例过滤（剔除含 NA 观测）
+  d <- na.omit(Stroke_df)
+  
+  # 2. 提取结局 Y (缺血性中风) 与暴露 A (默认 subhtn 高血压)
+  Y <- as.numeric(d$case == 1)
+  
+  # 处理变量二值化处理
+  if (is.factor(d[[exposure]]) || is.character(d[[exposure]])) {
+    # 若为因子型，以最后一个 level 或非参考水平为 1
+    levels_exp <- levels(as.factor(d[[exposure]]))
+    A <- as.numeric(d[[exposure]] == levels_exp[length(levels_exp)])
+  } else {
+    A <- as.numeric(d[[exposure]] == 1)
+  }
+  Z <- as.integer(A) # 对齐 ATE 流程
+  
+  # 3. 协变量剔除清单
+  # 剔除 Y、A、抽样权重 weights 以及与连续指标重合的分位数变量
+  vars_to_exclude <- c("case", exposure, "weights", "whrs2tert", "apob_apoatert")
+  covar_df <- d[, !names(d) %in% vars_to_exclude, drop = FALSE]
+  
+  # 4. 生成设计矩阵并剔除截距
+  X_dummy <- model.matrix(~ . - 1, data = covar_df)
+  
+  # 5. 过滤零方差列与超低频列（确保 scale 安全）
+  col_sds <- apply(X_dummy, 2, sd)
+  valid_cols <- !is.na(col_sds) & (col_sds > 0)
+  X_clean <- X_dummy[, valid_cols, drop = FALSE]
+  
+  # 6. 标准化协变量
+  X <- scale(X_clean)
+  
+  list(
+    Y = Y,
+    A = A,
+    Z = Z,
+    X = X,
+    n = nrow(X),
+    d = ncol(X)
+  )
 }
 
-D <- prepare_401k()
+D <- prepare_stroke()
 X <- D$X; Z <- D$Z; Y <- D$Y; A <- D$A; n <- D$n; d_cov <- D$d
+cat(sprintf("PPH 数据准备完毕: 样本量 n = %d, 协变量维度 d = %d\n", n, d_cov))
 
 
 SEED        <- 1111L
@@ -38,7 +76,7 @@ LEVEL       <- 0.95
 CFD_LAMBDA  <- 1.0
 DENSE_MAX_N <- 10000
 
-METHODS <- c("SL1DB", "SL2DB", "EBW", "Gaussian")
+METHODS <- c("SL1DB", "EBW", "Gaussian")
 INFERENCES_LIST <- list(
   SL1DB    = c("Wald", "SS"),
   SL2DB    = c("Wald", "SS"),
@@ -57,7 +95,7 @@ for (method in METHODS) {
 
     # --- SLDB Pipeline ---
     p_order <- if (method == "SL1DB") 1L else 2L
-    ctrl <- sldb_control(d = d_cov, n = n, p = p_order)
+    ctrl <- sldb_control(d = d_cov, n = n, p = p_order, verbose=TRUE)
 
     cat("  -> Fitting weights... ")
     pt <- elapsed(sldb_weights(X, Z, ctrl))

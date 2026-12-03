@@ -15,7 +15,7 @@ K_FOLDS   <- 5L
 N_CORES   <- 5L
 N_LAMBDA  <- 20L
 RATE      <- 0.95
-TRUNC     <- 0.0
+TRUNC     <- 0.05
 
 prepare_401k <- function() {
   d <- DoubleML::fetch_401k(return_type = "data.table", instrument = TRUE)
